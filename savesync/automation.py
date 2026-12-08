@@ -93,15 +93,19 @@ def browse_executable(library, key):
         raise SaveError("Choose a game from the SaveSync library first.")
     install = game.get("install")
     starting_folder = install if install and Path(install).is_dir() else str(Path.home())
+    return windows_file_picker(starting_folder, "Choose the game executable", "Windows executables (*.exe)|*.exe")
+
+
+def windows_file_picker(folder, title, pattern):
     script = POWERSHELL_INPUT + """
 Add-Type -AssemblyName System.Windows.Forms
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 $picker = New-Object System.Windows.Forms.OpenFileDialog
 try {
-    $picker.Title = 'Choose the game executable'
+    $picker.Title = $p.title
     $picker.InitialDirectory = $p.folder
-    $picker.Filter = 'Windows executables (*.exe)|*.exe'
+    $picker.Filter = $p.pattern
     $picker.CheckFileExists = $true
     if ($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
         [Console]::WriteLine($picker.FileName)
@@ -111,10 +115,10 @@ try {
     $owner.Dispose()
 }
 """
-    return {"path": windows_script(script, {"folder": starting_folder}, timeout=300)}
+    return {"path": windows_script(script, {"folder": str(folder), "title": title, "pattern": pattern}, timeout=300)}
 
 
-def browse_game_folder(folder):
+def browse_game_folder(folder, title="Choose the Windows game folder"):
     if os.name != "nt":
         raise SaveError("The folder picker is available on Windows.")
     starting_folder = Path.home()
@@ -131,7 +135,7 @@ $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 $picker = New-Object System.Windows.Forms.FolderBrowserDialog
 try {
-    $picker.Description = 'Choose the Windows game folder'
+    $picker.Description = $p.title
     $picker.SelectedPath = $p.folder
     $picker.ShowNewFolderButton = $false
     if ($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
@@ -142,7 +146,7 @@ try {
     $owner.Dispose()
 }
 """
-    return {"path": windows_script(script, {"folder": str(starting_folder)}, timeout=300)}
+    return {"path": windows_script(script, {"folder": str(starting_folder), "title": title}, timeout=300)}
 
 
 def create_shortcut(library, data):

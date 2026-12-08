@@ -63,6 +63,14 @@ On Windows, open a mapped game's page and select **Create sync shortcut**. Selec
 
 If the cloud is unavailable on exit, SaveSync keeps local progress and can retry a pending upload after the game closes again, or before the next Windows shortcut launch. A force-close can only upload files the game finished writing. If the wrapper or Steam itself is terminated, the exit hook may not run.
 
+## Transfer files and folders
+
+On the same local network, open **File transfer → Send** on either device and select **Start sharing**. Choose a file or folder, then select **Share**. You can add several items to the same session.
+
+On the other device, open **File transfer → Receive**, find the sender or enter its local IP address, and enter the pairing code. Choose a destination and select **Download** next to an item. The default destination is **Downloads**. Existing items with the same name are protected from overwrites.
+
+File transfer has its own pairing and remembers the last sender. It copies files without creating game entries, Steam shortcuts, or save snapshots.
+
 ## Transfer a Windows game to the Deck
 
 This copies a portable Windows game folder to the Deck over your local network. SaveSync verifies each file before making the installation available. If paired to a cloud server, use **Game library** for saves after installing the game.

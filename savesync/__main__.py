@@ -19,6 +19,7 @@ from .discovery import find_ludusavi, install_ludusavi
 from . import automation
 from .controller import open_controller
 from .game_transfers import GameTransfers
+from .file_transfers import FileTransfers
 from .library import Library, checked_id, data_home
 from .snapshots import SaveError, write_json
 from .window import run_window, show_error
@@ -28,6 +29,7 @@ UI = Path(__file__).with_name("ui")
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/app.css": ("app.css", "text/css"),
           "/transfers.js": ("transfers.js", "text/javascript"),
+          "/file-transfers.js": ("file-transfers.js", "text/javascript"),
           "/navigation.js": ("navigation.js", "text/javascript")}
 
 
@@ -193,6 +195,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.startswith("/api/transfer/"):
                 self.json_reply(200, self.server.transfers.action(self.path.removeprefix("/api/transfer/"), data))
                 return
+            if self.path.startswith("/api/file-transfer/"):
+                action = self.path.removeprefix("/api/file-transfer/")
+                self.json_reply(200, self.server.file_transfers.action(action, data))
+                return
             if self.path not in actions:
                 self.send_error(404)
                 return
@@ -253,6 +259,7 @@ def main(window_default=False):
     window_mode = args.window or (window_default and not args.no_browser)
     log_path = library.directory / "window.log"
     transfers = GameTransfers(library)
+    file_transfers = FileTransfers(library)
     controller = open_controller() if window_mode else None
     try:
         with local_service(library, args.port) as server:
@@ -260,6 +267,7 @@ def main(window_default=False):
             server.host = f"127.0.0.1:{server.server_port}"
             server.library = library
             server.transfers = transfers
+            server.file_transfers = file_transfers
             server.window_mode = window_mode
             server.controller = controller
             server.exit_requested = False
@@ -308,6 +316,7 @@ def main(window_default=False):
         if controller is not None:
             controller.close()
         transfers.close()
+        file_transfers.close()
 
 
 if __name__ == "__main__":

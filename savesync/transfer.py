@@ -22,6 +22,7 @@ from .library import checked_id, clean_path, overlap
 from .snapshots import HASH, SaveError, atomic_file, digest_stream, encode, fingerprint, path_kind, validate_names, write_json
 
 PORT = 47835
+FILE_PORT = 47836
 MAX_MANIFEST = 32 * 1024**2
 MAX_FILES = 200000
 NETS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")))
@@ -122,13 +123,17 @@ def safe_file(root, name):
     return target
 
 
-def manifest_for(root, title, executable, hint, exclude=()):
-    sources, empty_dirs = game_files(root, exclude=exclude)
+def manifest_for(root, title, executable, hint, exclude=(), *, kind=None):
+    if kind == "file":
+        sources, empty_dirs = {title: root / title}, []
+        validate_names(sources, "directory")
+    else:
+        sources, empty_dirs = game_files(root, exclude=exclude)
     executable = executable.replace("\\", "/")
     if executable and (executable not in sources or Path(executable).suffix.lower() != ".exe"):
         raise SaveError("Choose the Windows .exe inside the game folder.")
-    if not title or len(title) > 160 or any(ord(char) < 32 for char in title):
-        raise SaveError("Enter a game title of up to 160 characters.")
+    if not title or len(title) > (255 if kind else 160) or any(ord(char) < 32 for char in title):
+        raise SaveError("Invalid name for the shared item." if kind else "Enter a game title of up to 160 characters.")
     files = {}
     for name in sorted(sources):
         target = safe_file(root, name)
@@ -137,11 +142,14 @@ def manifest_for(root, title, executable, hint, exclude=()):
             files[name] = digest_stream(stream, limit=length)
         if files[name][1] != length:
             raise SaveError("Game files changed while preparing the share.")
-    game_id = fingerprint([socket.gethostname(), str(root).casefold()])[:32]
+    source = root / title if kind == "file" else root
+    game_id = fingerprint([socket.gethostname(), os.path.normcase(str(source)) if kind else str(source).casefold()])[:32]
     manifest = {"id": game_id, "title": title, "exe": executable, "save": hint,
                 "files": files, "empty_dirs": empty_dirs}
+    if kind:
+        manifest["kind"] = kind
     if len(encode(manifest)) > MAX_MANIFEST:
-        raise SaveError("This game’s file list is too large.")
+        raise SaveError("The list of files is too large.")
     return manifest
 
 
@@ -320,8 +328,11 @@ class LANHandler(BaseHTTPRequestHandler):
 
         with server.lock:
             offers = dict(server.offers)
-        if self.path == "/v1/games":
+        namespace = server.namespace
+        if self.path == "/v1/" + namespace:
             fields = ("id", "title", "exe", "save")
+            if namespace == "files":
+                fields = ("id", "title", "kind")
             games = [dict((field, item[field]) for field in fields) | {"bytes": item["bytes"]}
                      for _, item, _ in offers.values()]
             self.send_body(encode(games), "application/json")
@@ -347,7 +358,7 @@ class LANHandler(BaseHTTPRequestHandler):
             self.send_body(data, "application/zip")
             return
 
-        if len(parts) not in (4, 5) or parts[:3] != ["", "v1", "games"] or parts[3] not in offers:
+        if len(parts) not in (4, 5) or parts[:3] != ["", "v1", namespace] or parts[3] not in offers:
             self.send_error(404)
             return
 
@@ -478,24 +489,27 @@ def discover_hosts(port=PORT, timeout=1.2):
 
 
 class Host:
-    def __init__(self, directory, library=None, saves_enabled=None):
+    def __init__(self, directory, library=None, saves_enabled=None, *, namespace="games"):
         self.directory = directory
         self.library = library
         self.server = None
         self.discovery = None
         self.saves_enabled = saves_enabled or (lambda: library is not None)
+        self.namespace = namespace
         self.pairings_file = directory / "lan-pairings.json"
 
     def status(self):
         server = self.server
         if server is None:
             return {"invite": "", "code": "", "address": "", "port": 0, "locked": False,
-                    "games": [], "addresses": local_addresses()}
+                    self.namespace: [], "addresses": local_addresses()}
         with server.lock:
             return {"invite": server.invite, "code": server.pair_code, "address": server.address,
                     "port": server.server_port, "locked": server.pair_locked, "addresses": [],
-                    "games": [{"id": item["id"], "title": item["title"]}
-                              for _, item, _ in server.offers.values()]}
+                    self.namespace: [
+                        {key: item[key] for key in ("id", "title", "kind", "bytes") if key in item}
+                        for _, item, _ in server.offers.values()
+                    ]}
 
     def start(self, address, port=PORT, discovery_port=None):
         if self.server:
@@ -510,6 +524,7 @@ class Host:
         code = generate_pair_code()
         server.context = context
         server.library = self.library
+        server.namespace = self.namespace
         server.saves_enabled = self.saves_enabled
         server.pairings = pairings
         server.pairings_file = self.pairings_file
@@ -552,7 +567,7 @@ class Host:
         size = sum(entry[1] for entry in manifest["files"].values())
         with server.lock:
             if len(server.offers) >= 100 and manifest["id"] not in server.offers:
-                raise SaveError("This session can share up to 100 games.")
+                raise SaveError("This session can share up to 100 items.")
             server.offers[manifest["id"]] = (root, dict(manifest, bytes=size), sorted(manifest["files"]))
 
     def remove(self, game_id):
@@ -656,7 +671,7 @@ class LANClient(http.client.HTTPSConnection):
             status = response.status
             response.close()
             self.close()
-            raise SaveError(f"The PC could not provide the requested game data (HTTP {status}).")
+            raise SaveError(f"The sender could not provide the requested data (HTTP {status}).")
         return response
 
     def get_json(self, path):
@@ -725,24 +740,26 @@ def sync_saves_lan(invite, library):
     return {"pulled": pulled, "pushed": pushed}
 
 
-def catalog(invite):
+def catalog(invite, namespace="games"):
     with closing(LANClient(invite)) as client:
-        games = client.get_json("/v1/games")
+        games = client.get_json("/v1/" + namespace)
     if not isinstance(games, list) or len(games) > 100:
         raise SaveError("The PC returned an invalid game catalog.")
     for item in games:
         checked_id(item["id"])
         if not isinstance(item["title"], str) or type(item["bytes"]) is not int or item["bytes"] < 0:
             raise SaveError("The PC returned an invalid game catalog.")
+        if namespace == "files" and item.get("kind") not in ("file", "directory"):
+            raise SaveError("Invalid shared file type.")
     return games
 
 
-def check_manifest(manifest, game_id):
+def check_manifest(manifest, game_id, plain=False):
     files = manifest["files"]
     directories = manifest["empty_dirs"]
     title = manifest["title"]
     executable = manifest["exe"]
-    if (manifest["id"] != game_id or not isinstance(title, str) or not 0 < len(title) <= 160
+    if (manifest["id"] != game_id or not isinstance(title, str) or not 0 < len(title) <= (255 if plain else 160)
             or any(ord(char) < 32 for char in title) or not isinstance(files, dict) or not isinstance(directories, list)
             or len(files) + len(directories) > MAX_FILES
             or any(not isinstance(directory, str) for directory in directories)
@@ -757,16 +774,28 @@ def check_manifest(manifest, game_id):
     return sum(item[1] for item in files.values())
 
 
-def download(invite, game_id, parent, report, prepare_install=None):
+def download(invite, game_id, parent, report, prepare_install=None, *, plain=False, check_target=None):
     checked_id(game_id)
     with closing(LANClient(invite)) as client:
-        base = "/v1/games/" + game_id
+        base = ("/v1/files/" if plain else "/v1/games/") + game_id
         manifest = client.get_json(base)
-        total = check_manifest(manifest, game_id)
-        stem = "".join(char if char.isalnum() or char in " -_" else "_" for char in manifest["title"])
-        target = parent / (stem[:70].strip() + "-" + game_id[:8])
+        total = check_manifest(manifest, game_id, plain)
+        if plain:
+            name = manifest["title"]
+            if "/" in name:
+                raise SaveError("Invalid shared item name.")
+            validate_names([name], "directory")
+            kind = manifest.get("kind")
+            if (kind not in ("file", "directory")
+                    or (kind == "file" and (set(manifest["files"]) != {name} or manifest["empty_dirs"]))):
+                raise SaveError("Invalid shared file or folder.")
+            target = parent / name
+            check_target(target)
+        else:
+            stem = "".join(char if char.isalnum() or char in " -_" else "_" for char in manifest["title"])
+            target = parent / (stem[:70].strip() + "-" + game_id[:8])
         if path_kind(target) is not None:
-            raise SaveError(f"A game is already installed at {target}. Choose another install directory.")
+            raise SaveError(f"{target} already exists. Choose another destination.")
         if shutil.disk_usage(parent).free < total:
             raise SaveError("The selected install drive does not have enough free space.")
         done = 0
@@ -796,11 +825,31 @@ def download(invite, game_id, parent, report, prepare_install=None):
             for directory in manifest["empty_dirs"]:
                 (stage / directory).mkdir(parents=True)
             if path_kind(target) is not None:
-                raise SaveError("The install directory appeared during download. Choose another directory.")
+                raise SaveError("The destination appeared during download. Choose another directory.")
             if prepare_install:
                 prepare_install(manifest, target)
-            stage.rename(target)
+            if plain:
+                check_target(target)
+                publish_download(stage / name if kind == "file" else stage, target)
+            else:
+                stage.rename(target)
     return manifest, target
+
+
+def publish_download(source, target):
+    if os.name == "nt":
+        source.rename(target)
+        return
+    # On Linux, ordinary rename can replace an existing file or empty directory.
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = getattr(libc, "renameat2", None)
+    if rename is None:
+        raise SaveError("This device cannot move the download without risking an overwrite.")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    if rename(-100, os.fsencode(source), -100, os.fsencode(target), 1) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(target))
 
 
 def install_parent(value, library):

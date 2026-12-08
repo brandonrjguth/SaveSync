@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
   <script src="/transfers.js" defer></script>
+  <script src="/file-transfers.js" defer></script>
   <script src="/navigation.js" defer></script>
 </head>
 <body>
@@ -26,6 +27,7 @@
       <div><h1>Game library</h1><p id="shared-label"></p></div>
       <div class="actions">
         <button type="button" id="transfer-button" hidden>Game transfer</button>
+        <button type="button" id="files-button">File transfer</button>
         <button type="button" id="refresh-button">Refresh</button>
         <button type="button" id="add-button" class="primary">Add game</button>
       </div>
@@ -108,6 +110,66 @@
       <p class="form-error" role="alert" hidden></p>
       <footer><button type="button" data-close>Cancel</button><button class="primary" type="submit">Create desktop shortcut</button></footer>
     </form>
+  </dialog>
+  <dialog id="files-dialog" aria-labelledby="files-title">
+    <div class="confirm-content">
+      <div class="dialog-heading"><h2 id="files-title">File transfer</h2><button type="button" data-close aria-label="Close">×</button></div>
+      <div class="actions" aria-label="Transfer direction">
+        <button type="button" id="files-send-tab" aria-pressed="true">Send</button>
+        <button type="button" id="files-receive-tab" aria-pressed="false">Receive</button>
+      </div>
+      <p id="files-message" role="status" hidden></p>
+      <div id="files-progress" role="status" hidden>
+        <p id="files-progress-label"></p>
+        <progress aria-label="File transfer progress"></progress>
+      </div>
+      <section id="files-send" class="confirm-content">
+        <form id="files-start">
+          <label>Local network address<input name="address" list="files-addresses" required></label>
+          <datalist id="files-addresses"></datalist>
+          <button type="submit" class="primary">Start sharing</button>
+        </form>
+        <div id="files-sharing" class="confirm-content" hidden>
+          <div class="pair-card">
+            <span class="pair-label">Pairing code</span>
+            <output id="files-code" class="pair-code"></output>
+            <small id="files-sender-address"></small>
+          </div>
+          <p id="files-locked" class="form-error" hidden>Restart sharing to generate a fresh code.</p>
+          <form id="files-share">
+            <label>File or folder<input name="path" required></label>
+            <div class="actions">
+              <button type="button" id="files-browse-file">Choose file…</button>
+              <button type="button" id="files-browse-folder">Choose folder…</button>
+              <button type="submit" class="primary">Share</button>
+            </div>
+          </form>
+          <div id="files-offers"></div>
+          <button type="button" id="files-stop">Stop sharing</button>
+        </div>
+      </section>
+      <section id="files-receive" class="confirm-content" hidden>
+        <form id="files-connect">
+          <div class="actions">
+            <button type="button" id="files-find">Find senders</button>
+            <button type="button" id="files-reconnect" hidden>Reconnect to last sender</button>
+          </div>
+          <label id="files-host-picker" hidden>Sender<select name="host"></select></label>
+          <label>Sender IP address<input name="address" placeholder="Optional if found on the network"></label>
+          <label>Pairing code<input name="code" required class="pair-input" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+          <button type="submit" class="primary">Connect</button>
+        </form>
+        <div id="files-connected" class="confirm-content" hidden>
+          <div class="actions">
+            <button type="button" id="files-refresh">Refresh shared items</button>
+            <button type="button" id="files-disconnect">Disconnect</button>
+          </div>
+          <label>Save to folder<input id="files-destination"></label>
+          <button type="button" id="files-browse-destination">Choose destination…</button>
+          <div id="files-incoming"></div>
+        </div>
+      </section>
+    </div>
   </dialog>
   <dialog id="transfer-dialog" aria-labelledby="transfer-title">
     <div class="confirm-content">
