@@ -30,13 +30,49 @@ def run_window(server, url, log):
     browser_window(server, url, log)
 
 
+def _ensure_webview2_args():
+    if os.name != "nt":
+        return
+    flag = "--disable-features=CalculateNativeWinOcclusion"
+    current = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip()
+    if "CalculateNativeWinOcclusion" not in current:
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"{current} {flag}".strip()
+
+
+def _repaint_native_window(window):
+    try:
+        window.evaluate_js(
+            "(() => {"
+            " const root = document.documentElement;"
+            " root.style.transform = 'translateZ(0)';"
+            " requestAnimationFrame(() => {"
+            "  root.style.transform = '';"
+            "  window.dispatchEvent(new Event('resize'));"
+            " });"
+            "})()"
+        )
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+            native = getattr(window, "native", None)
+            handle = int(native.Handle.ToInt64()) if native is not None and hasattr(native, "Handle") else 0
+            if handle:
+                # RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_FRAME
+                ctypes.windll.user32.RedrawWindow(handle, None, None, 0x0585)
+        except Exception:
+            pass
+
+
 def webview_window(server, url, log):
     try:
         import webview
     except ImportError:
         return False
+    _ensure_webview2_args()
     window = webview.create_window("SaveSync", url, width=1180, height=780,
-                                   min_size=(760, 500), background_color="#111420")
+                                   min_size=(760, 500), background_color="#0a0a0a")
 
     def close_window():
         try:
@@ -44,8 +80,15 @@ def webview_window(server, url, log):
         except Exception:
             pass
 
+    def on_restored():
+        threading.Timer(0.05, lambda: _repaint_native_window(window)).start()
+
     server.close_window = close_window
     window.events.closed += [lambda: setattr(server, "exit_requested", True)]
+    if hasattr(window.events, "restored"):
+        window.events.restored += on_restored
+    if hasattr(window.events, "shown"):
+        window.events.shown += on_restored
 
     def pump():
         try:
@@ -124,7 +167,8 @@ def browser_window(server, url, log):
             args = [
                 *command, "--app=" + url, "--user-data-dir=" + profile,
                 "--no-first-run", "--no-default-browser-check", "--disable-background-mode",
-                "--disable-background-networking", "--start-maximized",
+                "--disable-background-networking", "--disable-features=CalculateNativeWinOcclusion",
+                "--start-maximized",
             ]
             if os.name != "nt" and os.environ.get("DISPLAY"):
                 args.append("--ozone-platform=x11")

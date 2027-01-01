@@ -85,7 +85,7 @@ def local_addresses():
     return sorted(addresses)
 
 
-def game_files(root, exclude=()):
+def game_files(root, exclude=(), *, cancelled=None, on_scan=None):
     if path_kind(root) != "directory":
         raise SaveError("Choose an existing game folder.")
     excluded = {Path(item).resolve() for item in exclude if item}
@@ -96,19 +96,27 @@ def game_files(root, exclude=()):
         raise error
 
     for folder, directories, files in os.walk(root, onerror=fail):
+        if cancelled is not None and cancelled():
+            raise SaveError("Sharing was cancelled.")
         base = Path(folder)
         if excluded:
             directories[:] = [name for name in directories if (base / name).resolve() not in excluded]
         if base != root and not directories and not files:
             empty_dirs.append(base.relative_to(root).as_posix())
         for name in directories:
+            if cancelled is not None and cancelled():
+                raise SaveError("Sharing was cancelled.")
             if path_kind(base / name) != "directory":
                 raise SaveError("The game folder changed while scanning.")
         for name in files:
+            if cancelled is not None and cancelled():
+                raise SaveError("Sharing was cancelled.")
             file = base / name
             if path_kind(file) != "file":
                 raise SaveError("The game folder changed while scanning.")
             result[file.relative_to(root).as_posix()] = file
+        if on_scan is not None:
+            on_scan(len(result))
         if len(result) + len(empty_dirs) > MAX_FILES:
             raise SaveError("The game folder contains too many files or directories.")
     validate_names([*result, *empty_dirs], "directory")
@@ -123,23 +131,65 @@ def safe_file(root, name):
     return target
 
 
-def manifest_for(root, title, executable, hint, exclude=(), *, kind=None):
+def manifest_for(root, title, executable, hint, exclude=(), *, kind=None, progress=None, cancelled=None, on_scan=None):
+    if cancelled is not None and cancelled():
+        raise SaveError("Sharing was cancelled.")
     if kind == "file":
         sources, empty_dirs = {title: root / title}, []
         validate_names(sources, "directory")
     else:
-        sources, empty_dirs = game_files(root, exclude=exclude)
+        sources, empty_dirs = game_files(root, exclude=exclude, cancelled=cancelled, on_scan=on_scan)
     executable = executable.replace("\\", "/")
     if executable and (executable not in sources or Path(executable).suffix.lower() != ".exe"):
         raise SaveError("Choose the Windows .exe inside the game folder.")
     if not title or len(title) > (255 if kind else 160) or any(ord(char) < 32 for char in title):
         raise SaveError("Invalid name for the shared item." if kind else "Enter a game title of up to 160 characters.")
+    if path_kind(root) != "directory" or any(path_kind(part) != "directory" for part in root.parents):
+        raise SaveError("The game files changed on the PC. Share the folder again.")
+    checked_dirs = {root}
+    ordered = sorted(sources)
+    lengths = {}
+    total = 0
+    for name in ordered:
+        if cancelled is not None and cancelled():
+            raise SaveError("Sharing was cancelled.")
+        target = root / name
+        parent = target.parent
+        missing = []
+        while parent not in checked_dirs:
+            if parent == root.parent or parent == parent.parent:
+                raise SaveError("The game files changed on the PC. Share the folder again.")
+            missing.append(parent)
+            parent = parent.parent
+        for directory in missing:
+            if path_kind(directory) != "directory":
+                raise SaveError("The game files changed on the PC. Share the folder again.")
+            checked_dirs.add(directory)
+        if path_kind(target) != "file":
+            raise SaveError("The game files changed on the PC. Share the folder again.")
+        length = target.lstat().st_size
+        lengths[name] = length
+        total += length
+    done = 0
+    if progress is not None:
+        progress(0, total)
+
+    def advance(chunk_size):
+        nonlocal done
+        done += chunk_size
+        if progress is not None:
+            progress(done, total)
+
     files = {}
-    for name in sorted(sources):
-        target = safe_file(root, name)
-        length = target.stat().st_size
+    for name in ordered:
+        if cancelled is not None and cancelled():
+            raise SaveError("Sharing was cancelled.")
+        target = root / name
+        length = lengths[name]
+        if path_kind(target) != "file":
+            raise SaveError("The game files changed on the PC. Share the folder again.")
         with target.open("rb") as stream:
-            files[name] = digest_stream(stream, limit=length)
+            files[name] = digest_stream(stream, limit=length, progress=advance, cancelled=cancelled)
         if files[name][1] != length:
             raise SaveError("Game files changed while preparing the share.")
     source = root / title if kind == "file" else root
@@ -373,7 +423,8 @@ class LANHandler(BaseHTTPRequestHandler):
         if not index.isascii() or not index.isdecimal() or len(index) > 6 or int(index) >= len(names):
             self.send_error(404)
             return
-        name = names[int(index)]
+        file_index = int(index)
+        name = names[file_index]
         _, size = manifest["files"][name]
         try:
             path = safe_file(root, name)
@@ -381,23 +432,64 @@ class LANHandler(BaseHTTPRequestHandler):
         except (OSError, SaveError):
             self.send_error(409, "Game files changed. Share the folder again.")
             return
-        with stream:
-            if os.fstat(stream.fileno()).st_size != size:
-                self.send_error(409, "Game files changed. Share the folder again.")
-                return
-            self.send_response(200)
-            self.send_header("Content-Length", str(size))
-            self.send_header("Content-Type", "application/octet-stream")
-            self.end_headers()
-            remaining = size
-            while remaining and not server.stopped.is_set():
-                chunk = stream.read(min(1024**2, remaining))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                remaining -= len(chunk)
-            if remaining:
-                self.close_connection = True
+        item_id = manifest["id"]
+        total_bytes = manifest["bytes"]
+        prefix_bytes = sum(manifest["files"][item_name][1] for item_name in names[:file_index])
+        now = time.monotonic()
+        with server.lock:
+            entry = server.active_sends.get(item_id)
+            if entry is None or file_index == 0 or (now - entry["updated"]) > 15:
+                entry = {
+                    "id": item_id,
+                    "title": manifest["title"],
+                    "file": name,
+                    "done": prefix_bytes,
+                    "total": total_bytes,
+                    "updated": now,
+                    "active": True,
+                }
+                server.active_sends[item_id] = entry
+            else:
+                entry["file"] = name
+                entry["done"] = max(entry["done"], prefix_bytes)
+                entry["total"] = total_bytes
+                entry["updated"] = now
+                entry["active"] = True
+        sent_in_file = 0
+        try:
+            with stream:
+                if os.fstat(stream.fileno()).st_size != size:
+                    self.send_error(409, "Game files changed. Share the folder again.")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Type", "application/octet-stream")
+                self.end_headers()
+                remaining = size
+                while remaining and not server.stopped.is_set():
+                    chunk = stream.read(min(1024**2, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    written = len(chunk)
+                    remaining -= written
+                    sent_in_file += written
+                    with server.lock:
+                        cur = server.active_sends.get(item_id)
+                        if cur is not None:
+                            cur["done"] = min(total_bytes, prefix_bytes + sent_in_file)
+                            cur["updated"] = time.monotonic()
+                if remaining:
+                    self.close_connection = True
+        finally:
+            with server.lock:
+                cur = server.active_sends.get(item_id)
+                if cur is not None:
+                    finished_item = (file_index == len(names) - 1 and sent_in_file == size)
+                    cur["updated"] = time.monotonic()
+                    if finished_item:
+                        cur["done"] = total_bytes
+                        cur["active"] = False
 
 
 class DiscoveryResponder:
@@ -502,10 +594,24 @@ class Host:
         server = self.server
         if server is None:
             return {"invite": "", "code": "", "address": "", "port": 0, "locked": False,
-                    self.namespace: [], "addresses": local_addresses()}
+                    self.namespace: [], "addresses": local_addresses(), "transfers": []}
+        now = time.monotonic()
         with server.lock:
+            stale = [
+                key for key, item in server.active_sends.items()
+                if (not item["active"] and now - item["updated"] > 4)
+                or (item["active"] and now - item["updated"] > 15)
+            ]
+            for key in stale:
+                server.active_sends.pop(key, None)
+            transfers = [
+                {"id": item["id"], "title": item["title"], "file": item["file"],
+                 "done": item["done"], "total": item["total"], "active": item["active"]}
+                for item in server.active_sends.values()
+            ]
             return {"invite": server.invite, "code": server.pair_code, "address": server.address,
                     "port": server.server_port, "locked": server.pair_locked, "addresses": [],
+                    "transfers": transfers,
                     self.namespace: [
                         {key: item[key] for key in ("id", "title", "kind", "bytes") if key in item}
                         for _, item, _ in server.offers.values()
@@ -539,6 +645,7 @@ class Host:
         server.pending_nonces = {}
         server.invite = f"{server.peer}#{pin}#{server.secret}"
         server.offers = {}
+        server.active_sends = {}
         server.lock = threading.Lock()
         server.stopped = threading.Event()
         self.server = server

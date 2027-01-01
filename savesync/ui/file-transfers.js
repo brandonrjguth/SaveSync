@@ -7,6 +7,7 @@ let filePending = false;
 let fileReceiving = false;
 let fileOffersKey;
 let fileJobKey;
+let fileQueue = [];
 let incomingFiles = [];
 
 function fileNotice(message, error = false) {
@@ -23,17 +24,133 @@ function fileRows(container, entries, label, action) {
     const description = element("div");
     description.append(element("strong", item.title),
       element("small", (item.kind === "directory" ? "Folder" : "File") + " · " + formatBytes(item.bytes)));
-    row.append(description, button(label, () => action(item.id)));
+    row.append(description, button(label, () => action(item)));
     container.append(row);
+  }
+}
+
+function renderSendingProgress(container, list, transfers) {
+  const items = transfers || [];
+  container.hidden = !items.length;
+  list.replaceChildren();
+  for (const item of items) {
+    const card = element("div", "", "progress-card");
+    const row = element("div", "", "progress-row");
+    const label = item.active
+      ? "Sending " + item.title + (item.total ? " · " + formatBytes(item.done) + " / " + formatBytes(item.total) : "…")
+      : "Sent " + item.title;
+    row.append(element("strong", label));
+    if (item.total) {
+      const pct = Math.min(100, Math.round((item.done / item.total) * 100));
+      row.append(element("small", pct + "%", "hint"));
+    }
+    card.append(row);
+    const meter = document.createElement("progress");
+    if (item.total) {
+      meter.max = item.total;
+      meter.value = item.done;
+    } else if (!item.active) {
+      meter.max = 1;
+      meter.value = 1;
+    }
+    card.append(meter);
+    list.append(card);
+  }
+}
+
+function renderQueue(queue) {
+  fileQueue = queue || [];
+  const section = $("files-queue-section");
+  const list = $("files-queue-list");
+  const clearBtn = $("files-queue-clear");
+  section.hidden = !fileQueue.length;
+  const hasFinished = fileQueue.some((item) => item.status === "done" || item.status === "error" || item.status === "cancelled");
+  clearBtn.hidden = !hasFinished;
+  list.replaceChildren();
+  for (const item of fileQueue) {
+    const card = element("div", "", "queue-item");
+    const header = element("div", "", "version");
+    const info = element("div");
+    info.append(element("strong", item.title));
+    let statusText = "";
+    let statusClass = "";
+    if (item.status === "queued") {
+      statusText = "Queued" + (item.bytes ? " · " + formatBytes(item.bytes) : "");
+    } else if (item.status === "downloading") {
+      const pct = item.total ? " (" + Math.min(100, Math.round((item.done / item.total) * 100)) + "%)" : "";
+      statusText = "Downloading" + (item.total
+        ? " · " + formatBytes(item.done) + " / " + formatBytes(item.total) + pct
+        : "…");
+    } else if (item.status === "done") {
+      statusText = "Downloaded to " + (item.target || item.destination);
+      statusClass = "queue-status-done";
+    } else if (item.status === "cancelled") {
+      statusText = "Cancelled";
+    } else {
+      statusText = item.error || "Download failed";
+      statusClass = "queue-status-error";
+    }
+    const statusLine = element("small", statusText, statusClass);
+    info.append(statusLine);
+    if (item.status === "queued" || item.status === "downloading") {
+      info.append(element("small", "To: " + item.destination, "queue-item-dest"));
+    }
+    header.append(info);
+    if (item.status === "queued" || item.status === "downloading") {
+      header.append(button(item.status === "downloading" ? "Cancel" : "Remove",
+        () => fileAction("queue_remove", { qid: item.qid })));
+    }
+    card.append(header);
+    if (item.status === "downloading") {
+      const meter = document.createElement("progress");
+      if (item.total) {
+        meter.max = item.total;
+        meter.value = item.done;
+      }
+      card.append(meter);
+    }
+    list.append(card);
   }
 }
 
 function renderIncoming() {
   const list = $("files-incoming");
-  fileRows(list, incomingFiles, "Download", (id) => fileAction("download", {
-    id, destination: $("files-destination").value,
+  const hasQueue = fileQueue.some((item) => item.status === "queued" || item.status === "downloading");
+  const btnLabel = hasQueue ? "Queue" : "Download";
+  fileRows(list, incomingFiles, btnLabel, (item) => fileAction("download", {
+    id: item.id,
+    title: item.title,
+    kind: item.kind,
+    bytes: item.bytes,
+    destination: $("files-destination").value,
   }));
+  $("files-queue-all").hidden = incomingFiles.length < 2;
   if (!incomingFiles.length) list.append(element("p", "The sender hasn’t shared any files yet.", "hint"));
+}
+
+async function queueAllIncoming() {
+  const destination = $("files-destination").value;
+  if (!incomingFiles.length || filePending) return;
+  filePending = true;
+  fileNotice("");
+  try {
+    let lastStatus;
+    for (const item of incomingFiles) {
+      lastStatus = await fileApi("download", {
+        id: item.id,
+        title: item.title,
+        kind: item.kind,
+        bytes: item.bytes,
+        destination,
+      });
+    }
+    if (lastStatus) renderFileStatus(lastStatus);
+    fileNotice("Queued " + incomingFiles.length + " items.");
+  } catch (error) {
+    fileNotice(error.message, true);
+  } finally {
+    filePending = false;
+  }
 }
 
 function renderFileStatus(status) {
@@ -49,8 +166,9 @@ function renderFileStatus(status) {
   const offersKey = JSON.stringify(status.files);
   if (fileOffersKey !== offersKey) {
     fileOffersKey = offersKey;
-    fileRows($("files-offers"), status.files, "Remove share", (id) => fileAction("remove", { id }));
+    fileRows($("files-offers"), status.files, "Remove share", (item) => fileAction("remove", { id: item.id }));
   }
+  renderSendingProgress($("files-sending"), $("files-sending-list"), status.transfers);
   $("files-connect").hidden = status.connected;
   $("files-connected").hidden = !status.connected;
   $("files-reconnect").hidden = !status.remembered;
@@ -60,13 +178,28 @@ function renderFileStatus(status) {
     destination.dataset.initialized = "true";
   }
 
-  const job = status.job;
+  const wasActive = fileQueue.some((item) => item.status === "queued" || item.status === "downloading");
+  renderQueue(status.queue);
+  const nowActive = fileQueue.some((item) => item.status === "queued" || item.status === "downloading");
+  if (status.connected && wasActive !== nowActive) {
+    renderIncoming();
+  }
+
+  const job = status.job || {};
   const progress = $("files-progress");
   progress.hidden = !job.running;
   const meter = progress.querySelector("progress");
   if (job.running) {
-    $("files-progress-label").textContent = job.label + (job.total
-      ? " · " + formatBytes(job.done) + " / " + formatBytes(job.total) : "…");
+    let text = job.label;
+    if (job.detail) {
+      text += " · " + job.detail;
+    } else if (job.total) {
+      const pct = Math.min(100, Math.round((job.done / job.total) * 100));
+      text += " · " + formatBytes(job.done) + " / " + formatBytes(job.total) + " (" + pct + "%)";
+    } else {
+      text += "…";
+    }
+    $("files-progress-label").textContent = text;
     meter.removeAttribute("value");
     if (job.total) {
       meter.max = job.total;
@@ -76,7 +209,7 @@ function renderFileStatus(status) {
   const jobKey = JSON.stringify(job);
   if (jobKey !== fileJobKey && (job.error || job.message)) fileNotice(job.error || job.message, Boolean(job.error));
   fileJobKey = jobKey;
-  for (const node of fileDialog.querySelectorAll("#files-share button[type=submit], #files-stop, #files-incoming button")) {
+  for (const node of fileDialog.querySelectorAll("#files-share button[type=submit]")) {
     node.disabled = Boolean(job.running);
   }
 }
@@ -93,9 +226,10 @@ async function refreshFileStatus() {
 }
 
 async function fileAction(action, data = {}) {
-  if (filePending) return;
-  filePending = true;
-  fileNotice("");
+  if (filePending && action !== "cancel" && action !== "queue_remove") return;
+  const lock = action !== "cancel" && action !== "queue_remove";
+  if (lock) filePending = true;
+  if (action !== "queue_remove" && action !== "queue_clear") fileNotice("");
   try {
     const result = await fileApi(action, data);
     if (action === "connect" || action === "catalog") {
@@ -104,13 +238,19 @@ async function fileAction(action, data = {}) {
       if (action === "connect") $("files-connect").elements.code.value = "";
       renderFileStatus(await fileApi("status"));
     } else {
-      if (action === "disconnect") incomingFiles = [];
+      if (action === "disconnect") {
+        incomingFiles = [];
+        $("files-queue-all").hidden = true;
+      }
       renderFileStatus(result);
+      if (action === "download") {
+        renderIncoming();
+      }
     }
   } catch (error) {
     fileNotice(error.message, true);
   } finally {
-    filePending = false;
+    if (lock) filePending = false;
   }
 }
 
@@ -177,9 +317,16 @@ for (const [id, action] of [["files-start", "start"], ["files-share", "share"], 
     void fileAction(action, data);
   });
 }
-for (const [id, action] of [["files-stop", "stop"], ["files-disconnect", "disconnect"], ["files-refresh", "catalog"]]) {
+for (const [id, action] of [
+  ["files-stop", "stop"],
+  ["files-cancel", "cancel"],
+  ["files-disconnect", "disconnect"],
+  ["files-refresh", "catalog"],
+  ["files-queue-clear", "queue_clear"],
+]) {
   $(id).addEventListener("click", () => fileAction(action));
 }
+$("files-queue-all").addEventListener("click", queueAllIncoming);
 $("files-find").addEventListener("click", findFileSenders);
 $("files-reconnect").addEventListener("click", () => fileAction("connect", { remembered: true }));
 $("files-browse-file").addEventListener("click", (event) =>

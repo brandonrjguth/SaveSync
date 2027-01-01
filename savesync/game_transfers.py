@@ -328,7 +328,14 @@ class GameTransfers:
         title, executable = data["title"].strip(), data["exe"].strip()
 
         def prepare():
-            manifest = manifest_for(root, title, executable, hint, exclude=self.excluded_paths())
+            def report(done, total):
+                if self.job.get("running"):
+                    self.job.update(done=done, total=total)
+
+            manifest = manifest_for(
+                root, title, executable, hint, exclude=self.excluded_paths(),
+                progress=report, cancelled=self.stopping.is_set,
+            )
             self.host.add(root, manifest)
             return {"message": "Game is ready to download on the Deck."}
 

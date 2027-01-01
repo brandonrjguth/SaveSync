@@ -223,6 +223,9 @@ function renderTransfer(transfer) {
       const endpoint = transfer.port && transfer.port !== 47835 ? transfer.address + ":" + transfer.port : transfer.address;
       $("transfer-host-address").textContent = endpoint ? "PC address: " + endpoint : "";
       $("transfer-locked").hidden = !transfer.locked;
+      if (typeof renderSendingProgress === "function") {
+        renderSendingProgress($("transfer-sending"), $("transfer-sending-list"), transfer.transfers);
+      }
       const list = $("transfer-offers");
       list.replaceChildren();
       if (transfer.games.length) {

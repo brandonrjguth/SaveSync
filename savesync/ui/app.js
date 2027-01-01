@@ -2,6 +2,32 @@
 
 const $ = (id) => document.getElementById(id);
 const session = document.querySelector('meta[name="savesync-token"]').content;
+
+function applyTheme(theme) {
+  const light = theme === "light";
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+  const toggle = $("theme-toggle");
+  if (toggle) {
+    toggle.textContent = light ? "Dark" : "Light";
+    toggle.setAttribute("aria-label", light ? "Switch to dark mode" : "Switch to light mode");
+    toggle.title = light ? "Switch to dark mode" : "Switch to light mode";
+  }
+}
+
+try {
+  applyTheme(localStorage.getItem("savesync-theme") || "dark");
+} catch {
+  applyTheme("dark");
+}
+$("theme-toggle")?.addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  applyTheme(next);
+  try {
+    localStorage.setItem("savesync-theme", next);
+  } catch {
+    // Ignore storage restrictions.
+  }
+});
 let state;
 let selected;
 let reviewRequest = 0;

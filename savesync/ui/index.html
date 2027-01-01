@@ -18,6 +18,7 @@
     <div class="brand"><span class="brand-mark" aria-hidden="true">↔</span> SaveSync</div>
     <div class="top-right">
       <span id="device-label" class="device"></span>
+      <button type="button" id="theme-toggle" aria-label="Toggle light mode" title="Toggle light/dark mode">Light</button>
       <button type="button" id="settings-button">Settings</button>
       <button type="button" id="exit-button" hidden>Exit</button>
     </div>
@@ -119,8 +120,11 @@
         <button type="button" id="files-receive-tab" aria-pressed="false">Receive</button>
       </div>
       <p id="files-message" role="status" hidden></p>
-      <div id="files-progress" role="status" hidden>
-        <p id="files-progress-label"></p>
+      <div id="files-progress" class="progress-card" role="status" hidden>
+        <div class="progress-row">
+          <p id="files-progress-label"></p>
+          <button type="button" id="files-cancel">Cancel</button>
+        </div>
         <progress aria-label="File transfer progress"></progress>
       </div>
       <section id="files-send" class="confirm-content">
@@ -136,6 +140,10 @@
             <small id="files-sender-address"></small>
           </div>
           <p id="files-locked" class="form-error" hidden>Restart sharing to generate a fresh code.</p>
+          <div id="files-sending" class="queue-section" hidden>
+            <h3>Sending</h3>
+            <div id="files-sending-list" class="confirm-content"></div>
+          </div>
           <form id="files-share">
             <label>File or folder<input name="path" required></label>
             <div class="actions">
@@ -165,8 +173,18 @@
             <button type="button" id="files-disconnect">Disconnect</button>
           </div>
           <label>Save to folder<input id="files-destination"></label>
-          <button type="button" id="files-browse-destination">Choose destination…</button>
+          <div class="actions">
+            <button type="button" id="files-browse-destination">Choose destination…</button>
+            <button type="button" id="files-queue-all" hidden>Queue all</button>
+          </div>
           <div id="files-incoming"></div>
+        </div>
+        <div id="files-queue-section" class="queue-section" hidden>
+          <div class="panel-header">
+            <h3>Download queue</h3>
+            <button type="button" id="files-queue-clear" hidden>Clear finished</button>
+          </div>
+          <div id="files-queue-list" class="confirm-content"></div>
         </div>
       </section>
     </div>
@@ -197,6 +215,10 @@
             <button type="button" id="transfer-copy">Copy code</button>
             <button type="button" id="transfer-stop">End session</button>
             <button type="button" id="transfer-forget-devices">Forget paired devices</button>
+          </div>
+          <div id="transfer-sending" class="queue-section" hidden>
+            <h3>Sending</h3>
+            <div id="transfer-sending-list" class="confirm-content"></div>
           </div>
           <div id="transfer-offers"></div>
           <details id="share-form-details">

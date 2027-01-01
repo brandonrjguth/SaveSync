@@ -126,16 +126,20 @@ def files_at(path, mode):
     return files
 
 
-def digest_stream(source, destination=None, limit=MAX_BYTES):
+def digest_stream(source, destination=None, limit=MAX_BYTES, *, progress=None, cancelled=None):
     hasher = hashlib.sha256()
     size = 0
     while chunk := source.read(1024 * 1024):
+        if cancelled is not None and cancelled():
+            raise SaveError("Operation cancelled.")
         size += len(chunk)
         if size > limit:
             raise SaveError("The save snapshot exceeds its size limit.")
         hasher.update(chunk)
         if destination is not None:
             destination.write(chunk)
+        if progress is not None:
+            progress(len(chunk))
     return [hasher.hexdigest(), size]
 
 
